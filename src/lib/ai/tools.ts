@@ -3,9 +3,9 @@ import { Database } from "bun:sqlite";
 
 const db = new Database("clinic.sqlite");
 
-// ============================================================
+
 // 1. TABLES
-// ============================================================
+
 
 db.run(`
 CREATE TABLE IF NOT EXISTS slots (
@@ -45,9 +45,9 @@ CREATE TABLE IF NOT EXISTS generated_dates (
 )
 `);
 
-// ============================================================
+
 // 2. SLOTS
-// ============================================================
+
 
 const isDateGenerated = (dateStr: string): boolean => {
     const row = (db.query(
@@ -64,9 +64,9 @@ const generateSlotsForDate = (dateStr: string) => {
     if (dayOfWeek === 0 || dayOfWeek === 6) return;
 
     const providers = [
-        { name: "Dr. Alyaa Emad",      times: ["09:00 AM", "11:00 AM", "03:00 PM"], schedule: [1, 2, 3, 4, 5] },
-        { name: "Dr. Carlos Martinez", times: ["10:00 AM", "01:00 PM", "04:00 PM"], schedule: [1, 2, 3, 4]    },
-        { name: "Dr. Sofia Chen",      times: ["08:30 AM", "02:00 PM", "04:30 PM"], schedule: [1, 2, 3, 4, 5] }
+        { name: "Dr. Alyaa Emad", times: ["09:00 AM", "11:00 AM", "03:00 PM"], schedule: [1, 2, 3, 4, 5] },
+        { name: "Dr. Carlos Martinez", times: ["10:00 AM", "01:00 PM", "04:00 PM"], schedule: [1, 2, 3, 4] },
+        { name: "Dr. Sofia Chen", times: ["08:30 AM", "02:00 PM", "04:30 PM"], schedule: [1, 2, 3, 4, 5] }
     ];
 
     const insertStmt = db.query(
@@ -123,9 +123,9 @@ export const getAvailableSlots = {
     }
 };
 
-// ============================================================
+
 // 3. CONVERSATIONS
-// ============================================================
+
 
 export const saveMessage = (session_id: string, role: string, content: string, type = "text") => {
     (db.query(
@@ -141,13 +141,13 @@ export const getHistory = (session_id: string): { role: string; content: string;
         .all({ $session_id: session_id });
 };
 
-// ============================================================
+
 // 4. BOOKING STATE
-// ============================================================
+
 
 export interface BookingState {
-    last_date:      string | null;
-    last_provider:  string | null;
+    last_date: string | null;
+    last_provider: string | null;
     last_specialty: string | null;
 }
 
@@ -163,9 +163,9 @@ export const getBookingState = (session_id: string): BookingState => {
 export const setBookingState = (session_id: string, patch: Partial<BookingState>) => {
     const current = getBookingState(session_id);
     const next: BookingState = {
-        last_date:       patch.last_date      !== undefined ? patch.last_date      : current.last_date,
-        last_provider:   patch.last_provider  !== undefined ? patch.last_provider  : current.last_provider,
-        last_specialty:  patch.last_specialty !== undefined ? patch.last_specialty : current.last_specialty,
+        last_date: patch.last_date !== undefined ? patch.last_date : current.last_date,
+        last_provider: patch.last_provider !== undefined ? patch.last_provider : current.last_provider,
+        last_specialty: patch.last_specialty !== undefined ? patch.last_specialty : current.last_specialty,
     };
 
     (db.query(`
@@ -178,9 +178,9 @@ export const setBookingState = (session_id: string, patch: Partial<BookingState>
             updated_at     = CURRENT_TIMESTAMP
     `) as unknown as { run: (b: Record<string, string | null>) => void })
         .run({
-            $session_id:     session_id,
-            $last_date:      next.last_date,
-            $last_provider:  next.last_provider,
+            $session_id: session_id,
+            $last_date: next.last_date,
+            $last_provider: next.last_provider,
             $last_specialty: next.last_specialty
         });
 };

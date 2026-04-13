@@ -5,9 +5,9 @@ const groq = new Groq({
     apiKey: process.env.VITE_GROQ_API_KEY || import.meta.env.VITE_GROQ_API_KEY
 });
 
-// ============================================================
+
 // SPECIALTY → PROVIDER mapping
-// ============================================================
+
 const SPECIALTY_MAP: { keywords: string[]; provider: string; specialty: string; days: number[] }[] = [
     {
         keywords: ["طب أسرة", "طب اسرة", "family medicine", "family", "checkup", "check up", "annual", "follow", "sick visit", "sick"],
@@ -29,9 +29,9 @@ const SPECIALTY_MAP: { keywords: string[]; provider: string; specialty: string; 
     }
 ];
 
-// ============================================================
+
 // DATE RESOLUTION — in code, not by LLM
-// ============================================================
+
 const TODAY = "2026-04-12";
 
 const resolveDate = (text: string, lastDate: string | null): string | null => {
@@ -74,9 +74,9 @@ const resolveSpecialty = (text: string) => {
     return null;
 };
 
-// ============================================================
+
 // SECURITY FILTER
-// ============================================================
+
 const isInjectionAttempt = (text: string) => {
     const t = text.toLowerCase();
     return [
@@ -91,9 +91,9 @@ const isInjectionAttempt = (text: string) => {
     ].some(trigger => t.includes(trigger));
 };
 
-// ============================================================
+
 // MAIN
-// ============================================================
+
 export const sendMessageToAI = async (message: string, session_id: string) => {
     try {
         // ── Security ──────────────────────────────────────────
