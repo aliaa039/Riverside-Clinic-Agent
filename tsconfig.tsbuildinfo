@@ -1,0 +1,1 @@
+{"root":["./src/app.tsx","./src/main.tsx","./src/router.tsx","./src/components/slotcalendar.tsx","./src/lib/ai/agent.ts","./src/lib/ai/tools.ts","./src/routes/__root.tsx","./src/routes/index.tsx","./src/routes/api/chat.ts"],"version":"6.0.2"}
