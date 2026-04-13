@@ -116,10 +116,7 @@ export const sendMessageToAI = async (message: string, session_id: string) => {
         const detectedSpecialty = resolveSpecialty(message);
 
         // ── 3. Merge: new value wins, keep old if nothing new ─
-        //
-        // Special case: if the user only mentions a date change
-        // (e.g. "change it to 2026-04-16"), keep the existing specialty.
-        // If the user only mentions a specialty, keep the existing date.
+        
         const resolvedDate      = detectedDate                 ?? state.last_date;
         const resolvedProvider  = detectedSpecialty?.provider  ?? state.last_provider;
         const resolvedSpecialty = detectedSpecialty?.specialty ?? state.last_specialty;
