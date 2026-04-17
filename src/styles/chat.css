@@ -13,7 +13,7 @@
 
 * {
     box-sizing: border-box;
-    margin: 0;
+    margin: 0;  
     padding: 0;
 }
 
@@ -296,4 +296,100 @@ body {
     font-size: 0.65rem;
     font-weight: 700;
     text-transform: uppercase;
+}
+
+/* ─────────────────────────────────────────────────────────────
+   SLOT CALENDAR STYLES (The Missing Piece)
+   ───────────────────────────────────────────────────────────── */
+
+.slot-calendar {
+    background: var(--warm-white);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 16px;
+    margin-top: 12px;
+    width: 100%;
+    box-shadow: var(--shadow-soft);
+}
+
+.slot-calendar-header {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin-bottom: 12px;
+}
+
+.slot-cal-icon {
+    font-size: 1.2rem;
+}
+
+.slot-cal-date {
+    font-size: 0.85rem;
+    font-weight: 600;
+    color: var(--ink);
+}
+
+.slot-cal-provider {
+    font-size: 0.75rem;
+    color: var(--muted);
+}
+
+.slot-grid {
+    display: grid;
+    /* بيخلي المربعات تترص جنب بعضها وتلف لو المساحة خلصت */
+    grid-template-columns: repeat(auto-fill, minmax(90px, 1fr));
+    gap: 8px;
+    margin-top: 12px;
+}
+
+.slot-btn {
+    background: var(--warm-white);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 10px 4px;
+    font-size: 0.8rem;
+    font-weight: 500;
+    cursor: pointer;
+    transition: all 0.2s ease;
+    text-align: center;
+}
+
+.slot-btn:hover:not(.disabled) {
+    border-color: var(--accent-mid);
+    background: var(--accent-light);
+    color: var(--accent);
+}
+
+.slot-btn.booked {
+    background: var(--accent);
+    color: white;
+    border-color: var(--accent);
+    cursor: default;
+}
+
+.slot-btn.disabled {
+    opacity: 0.4;
+    cursor: not-allowed;
+    background: #f1f1f1;
+}
+
+.slot-confirmed {
+    margin-top: 12px;
+    padding: 10px;
+    background: var(--accent-light);
+    color: var(--accent);
+    border-radius: 8px;
+    font-size: 0.8rem;
+    text-align: center;
+    font-weight: 500;
+}
+
+.slot-spinner {
+    display: inline-block;
+    animation: spin 1s linear infinite;
+}
+
+@keyframes spin {
+    from { transform: rotate(0deg); }
+    to { transform: rotate(360deg); }
 }

@@ -14,11 +14,27 @@ declare module "bun:sqlite" {
 
     type SQLParams = readonly SqlValue[] | Record<string, SqlValue>;
 
+
+    interface RunResult {
+        lastInsertRowid: number | bigint;
+        changes: number;
+    }
+
+    interface Statement {
+        get(...params: any[]): any;
+        all(...params: any[]): any[];
+        run(...params: any[]): RunResult; // 2. تعديل من void لـ RunResult
+        values(...params: any[]): any[][];
+        finalize(): void;
+        toString(): string;
+    }
+
     export class Database {
         constructor(filename: string, options?: DatabaseOptions);
-        run(sql: string, params?: SQLParams): unknown;
-        query(sql: string, params?: SQLParams): IterableIterator<Record<string, unknown>>;
+        run(sql: string, params?: SQLParams): RunResult; // 3. تعديل من void لـ RunResult
+        query(sql: string): Statement; 
         exec(sql: string): void;
-        prepare(sql: string): unknown;
+        prepare(sql: string): Statement;
+        close(): void;
     }
 }

@@ -1,34 +1,19 @@
 {
   "compilerOptions": {
     "target": "ESNext",
-    "useDefineForClassFields": true,
-    "lib": ["DOM", "DOM.Iterable", "ESNext"],
-    "allowJs": true,
-    "skipLibCheck": true,
-    "esModuleInterop": true,
-    "allowSyntheticDefaultImports": true,
-    "strict": true,
-    "forceConsistentCasingInFileNames": true,
     "module": "ESNext",
-    "moduleResolution": "bundler",
-    "resolveJsonModule": true,
-    "isolatedModules": true,
-    "noEmit": true,
     "jsx": "react-jsx",
-    "ignoreDeprecations": "6.0",
-
-    /* Bun Support - This will fix bun:sqlite error */
-    "types": ["bun", "node"],
-    
-    /* Paths Aliases (Optional but helpful) */
-    "baseUrl": ".",
+    "moduleResolution": "bundler",
+    "ignoreDeprecations": "6.0", 
+    "baseUrl": ".", 
     "paths": {
       "~/*": ["./src/*"]
-    }
+    },
+    "types": ["bun", "node","vite/client"],
+    "strict": true,
+    "skipLibCheck": true,
+    "noEmit": true
   },
-  "include": ["src"],
-  "references": [
-    { "path": "./tsconfig.app.json" },
-    { "path": "./tsconfig.node.json" }
-  ]
+  "include": ["src", "server.ts", "seed-db.ts", "**/*.d.ts"],
+  "exclude": ["node_modules"]
 }

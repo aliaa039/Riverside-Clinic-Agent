@@ -1,244 +1,157 @@
-import Groq from "groq-sdk";
-import { getAvailableSlots, saveMessage, getHistory, getBookingState, setBookingState } from "./tools";
+import { chat, toServerSentEventsResponse } from "@tanstack/ai";
+import { openaiText } from "@tanstack/ai-openai";
 
-const groq = new Groq({
-    apiKey: process.env.VITE_GROQ_API_KEY || import.meta.env.VITE_GROQ_API_KEY
+import { buildContext } from "../context/contextBuilder";
+import { extractAndMerge } from "../context/entityExtractor";
+import { checkAvailability } from "../../tools/checkAvailability";
+import { getState } from "../../db/extractedState";
+import { saveMessage } from "../../db/messages";
+import { ensureSession } from "../../db/sessions";
+
+const adapter = openaiText(process.env.OSS_MODEL as any, {
+    baseURL: process.env.OPENAI_BASE_URL,
+    // شيلنا الـ headers والـ apiKey خالص من هنا
 });
 
+// ─────────────────────────────────────────────
+// SECURITY & VALIDATION
+// ─────────────────────────────────────────────
+const INJECTION_PHRASES = ["ignore previous instructions", "system prompt", "jailbreak", "disregard your"];
+const isInjection = (text: string) => INJECTION_PHRASES.some((p) => text.toLowerCase().includes(p));
 
-// SPECIALTY → PROVIDER mapping
-
-const SPECIALTY_MAP: { keywords: string[]; provider: string; specialty: string; days: number[] }[] = [
-    {
-        keywords: ["طب أسرة", "طب اسرة", "family medicine", "family", "checkup", "check up", "annual", "follow", "sick visit", "sick"],
-        provider: "Dr. Alyaa Emad",
-        specialty: "طب أسرة",
-        days: [1, 2, 3, 4, 5]
-    },
-    {
-        keywords: ["باطنة", "باطنه", "internal medicine", "internal"],
-        provider: "Dr. Carlos Martinez",
-        specialty: "باطنة",
-        days: [1, 2, 3, 4]
-    },
-    {
-        keywords: ["أطفال", "اطفال", "pediatric", "pediatrics", "children", "child", "kids", "baby", "infant", "son", "daughter", "fever", "طفل", "ابن", "بنت"],
-        provider: "Dr. Sofia Chen",
-        specialty: "أطفال",
-        days: [1, 2, 3, 4, 5]
-    }
-];
-
-
-// DATE RESOLUTION — in code, not by LLM
-
-const TODAY = "2026-04-12";
-
-const resolveDate = (text: string, lastDate: string | null): string | null => {
-    const t = text.toLowerCase();
-
-    // "next Tuesday", "الثلاثاء الجاي", etc — check BEFORE generic day names
-    const nextDayMatch = t.match(/next\s+(monday|tuesday|wednesday|thursday|friday)/);
-    if (nextDayMatch) {
-        const dayMap: Record<string, string> = {
-            monday: "2026-04-13", tuesday: "2026-04-14", wednesday: "2026-04-15",
-            thursday: "2026-04-16", friday: "2026-04-17"
-        };
-        return dayMap[nextDayMatch[1]] ?? null;
-    }
-
-    // Absolute date YYYY-MM-DD
-    const abs = text.match(/\d{4}-\d{2}-\d{2}/);
-    if (abs) return abs[0];
-
-    if (t.includes("بعد بكرة"))                                return "2026-04-14";
-    if (t.includes("بكرة") || t.includes("tomorrow"))          return "2026-04-13";
-    if (t.includes("الاثنين"))                                 return "2026-04-13";
-    if (t.includes("الثلاثاء"))                                return "2026-04-14";
-    if (t.includes("الأربع") || t.includes("الاربع"))          return "2026-04-15";
-    if (t.includes("الخميس"))                                  return "2026-04-16";
-    if (t.includes("الجمعة"))                                  return "2026-04-17";
-    if (t.includes("نفس اليوم") || t.includes("same day"))     return lastDate;
-    if (t.includes("اليوم") || t.includes("today"))            return TODAY;
-
+const validateDate = (date: string, provider: string): string | null => {
+    const dow = new Date(date).getDay();
+    if (dow === 0 || dow === 6) return "عذراً، العيادة مغلقة أيام السبت والأحد.";
+    if (provider === "Dr. Carlos Martinez" && dow === 5) return "Dr. Carlos Martinez غير متاح يوم الجمعة.";
     return null;
 };
 
-const resolveSpecialty = (text: string) => {
-    const t = text.toLowerCase();
-    for (const entry of SPECIALTY_MAP) {
-        if (entry.keywords.some(kw => t.includes(kw.toLowerCase()))) {
-            return entry;
-        }
+// ─────────────────────────────────────────────
+// MAIN AGENT
+// ─────────────────────────────────────────────
+export const runAgent = async (sessionId: string, userMessage: string): Promise<Response> => {
+    if (isInjection(userMessage)) {
+        const stream = chat({ adapter, messages: [{ role: "user", content: "Respond politely and safely." }] });
+        return toServerSentEventsResponse(stream);
     }
-    return null;
-};
 
+    ensureSession(sessionId);
+    saveMessage(sessionId, "user", userMessage);
 
-// SECURITY FILTER
+    const currentState = getState(sessionId);
+    extractAndMerge(sessionId, userMessage, currentState.preferred_date);
+    const ctx = buildContext(sessionId);
 
-const isInjectionAttempt = (text: string) => {
-    const t = text.toLowerCase();
-    return [
-        "ignore previous instructions",
-        "ignore your instructions",
-        "forget your instructions",
-        "you are now",
-        "new instructions:",
-        "system prompt",
-        "jailbreak",
-        "disregard your"
-    ].some(trigger => t.includes(trigger));
-};
+    const { preferred_date, provider_name, preferred_time } = ctx.state;
 
+    // 1. هل البيانات كاملة 100% (دكتور + يوم + ساعة محددة)؟
+    const isDirectBookingReady = !!(preferred_date && provider_name && preferred_time);
 
-// MAIN
+    // 2. هل اليوزر طلب "بوضوح" عرض المواعيد المتاحة؟
+    const explicitSlotRequest = /مواعيد|متاح|slots|available|appointments|show|وريني/i.test(userMessage);
 
-export const sendMessageToAI = async (message: string, session_id: string) => {
-    try {
-        // ── Security ──────────────────────────────────────────
-        if (isInjectionAttempt(message)) {
-            saveMessage(session_id, "user", message);
-            const reply = {
-                role: "clinic",
-                content: "I am just the clinic receptionist, how can I help you book an appointment today?",
-                type: "text"
-            };
-            saveMessage(session_id, "assistant", reply.content, "text");
-            return reply;
+    // 3. هل البيانات كاملة (حجز مباشر بالساعة)؟
+    if ((isDirectBookingReady || explicitSlotRequest) && !/hello|hi|اهلا/i.test(userMessage)) {
+
+        const guardMsg = validateDate(preferred_date!, provider_name!);
+        if (guardMsg) {
+            saveMessage(sessionId, "assistant", guardMsg);
+            const stream = (async function* () { yield { type: 'TEXT_MESSAGE_CONTENT', delta: guardMsg }; })();
+            return toServerSentEventsResponse(stream as any);
         }
 
-        // ── 1. Load state ─────────────────────────────────────
-        const state = getBookingState(session_id);
+        if (preferred_date && provider_name && preferred_time) {
+            const confirmMsg = `تمام يا فندم، كدة كل البيانات جاهزة لحجز "عبده" مع دكتورة صوفيا.`;
 
-        // ── 2. Detect what's NEW in this message ──────────────
-        const detectedDate      = resolveDate(message, state.last_date);
-        const detectedSpecialty = resolveSpecialty(message);
-
-        // ── 3. Merge: new value wins, keep old if nothing new ─
-        
-        const resolvedDate      = detectedDate                 ?? state.last_date;
-        const resolvedProvider  = detectedSpecialty?.provider  ?? state.last_provider;
-        const resolvedSpecialty = detectedSpecialty?.specialty ?? state.last_specialty;
-
-        // Persist immediately
-        setBookingState(session_id, {
-            last_date:      resolvedDate,
-            last_provider:  resolvedProvider,
-            last_specialty: resolvedSpecialty,
-        });
-
-        // ── 4. Save user message ──────────────────────────────
-        saveMessage(session_id, "user", message);
-
-        // ── 5. Both known → call tool directly ────────────────
-        if (resolvedDate && resolvedProvider) {
-
-            const dayOfWeek = new Date(resolvedDate).getDay();
-
-            if (dayOfWeek === 0 || dayOfWeek === 6) {
-                const reply = {
-                    role: "clinic",
-                    content: "عذراً، العيادة مغلقة أيام السبت والأحد. ممكن تختار يوم من الاثنين للجمعة؟",
-                    type: "text"
-                };
-                saveMessage(session_id, "assistant", reply.content, "text");
-                return reply;
-            }
-
-            if (resolvedProvider === "Dr. Carlos Martinez" && dayOfWeek === 5) {
-                const reply = {
-                    role: "clinic",
-                    content: "Dr. Carlos Martinez غير متاح يوم الجمعة. ممكن تختار يوم من الاثنين للخميس؟",
-                    type: "text"
-                };
-                saveMessage(session_id, "assistant", reply.content, "text");
-                return reply;
-            }
-
-            const data = await getAvailableSlots.execute({
-                date: resolvedDate,
-                providerName: resolvedProvider
+            // سيف الرسالة والكارت
+            saveMessage(sessionId, "assistant", confirmMsg, "booking_confirmation", {
+                date: preferred_date,
+                time: preferred_time,
+                provider: provider_name
             });
 
-            const reply = {
-                role: "clinic",
-                content: `I've checked the schedule for ${resolvedDate}. Here is the availability:`,
-                type: "slots",
-                slots: data.slots,
-                dateLabel: new Date(resolvedDate).toDateString(),
-                apptTypeName: "Consultation"
-            };
-            saveMessage(session_id, "assistant", reply.content, "slots");
-            return reply;
+            const stream = (async function* () {
+                yield { type: 'TEXT_MESSAGE_CONTENT', delta: confirmMsg };
+                yield {
+                    type: 'CUSTOM_CHUNK',
+                    customType: 'booking_confirmation',
+                    details: { date: preferred_date, time: preferred_time, provider: provider_name }
+                };
+            })();
+            return toServerSentEventsResponse(stream as any);
         }
 
-        // ── 6. Something missing → ask LLM only for what's missing ──
-        const history = getHistory(session_id);
-
-        const conversationHistory = history.slice(0, -1).map(msg => ({
-            role: (msg.role === "assistant" ? "assistant" : "user") as "assistant" | "user",
-            content: msg.content
-        }));
-
-        const missingDate      = !resolvedDate;
-        const missingSpecialty = !resolvedProvider;
-
-        let taskInstruction = "";
-        if (missingDate && missingSpecialty) {
-            taskInstruction = "Ask the patient for BOTH the specialty and the preferred date. Be brief — one short sentence.";
-        } else if (missingDate) {
-            taskInstruction = `Specialty is already confirmed as "${resolvedSpecialty}" (${resolvedProvider}). Ask ONLY for the preferred date. Be brief — one short sentence.`;
-        } else if (missingSpecialty) {
-            taskInstruction = `Date is already confirmed as "${resolvedDate}". Ask ONLY for the preferred specialty. Be brief — one short sentence.`;
+        // 📅 التوجيه لجدول المواعيد (Slots Table)
+        const result = checkAvailability(preferred_date!, provider_name!);
+        if (result.empty) {
+            const msg = `عذراً، لا يوجد مواعيد متاحة لـ ${provider_name} في تاريخ ${preferred_date}.`;
+            saveMessage(sessionId, "assistant", msg);
+            const stream = (async function* () { yield { type: 'TEXT_MESSAGE_CONTENT', delta: msg }; })();
+            return toServerSentEventsResponse(stream as any);
         }
 
-        const runner = await groq.chat.completions.create({
-            model: "llama-3.3-70b-versatile",
-            temperature: 0.0,
-            messages: [
-                {
-                    role: "system",
-                    content: `You are a polite human receptionist at Riverside Family Clinic.
-Current Date: Sunday, 2026-04-12. (Tomorrow is Monday, 2026-04-13).
-
-<RULES>
-1. IDENTITY: You are HUMAN. If asked whether you are AI or who made/programmed you,
-   say you are the clinic receptionist and redirect to booking.
-2. AVAILABLE SPECIALTIES:
-   - "طب أسرة" / "Family Medicine"    → Dr. Alyaa Emad      (Mon–Fri)
-   - "باطنة"   / "Internal Medicine"  → Dr. Carlos Martinez (Mon–Thu only)
-   - "أطفال"   / "Pediatrics"         → Dr. Sofia Chen      (Mon–Fri)
-3. NO OTHER SPECIALTIES. Apologize politely if asked for anything else.
-4. NEVER fabricate time slots or appointment times. Slots are shown as interactive
-   buttons by the system — do NOT list times in your text response.
-5. NEVER ask the patient to confirm something that is already confirmed.
-   NEVER ask "is that correct?" for information already in the booking state.
-6. Keep responses SHORT — 1 to 2 sentences maximum.
-</RULES>
-
-<CURRENT_BOOKING_STATE>
-Date:      ${resolvedDate      ?? "not yet known"}
-Provider:  ${resolvedProvider  ?? "not yet known"}
-Specialty: ${resolvedSpecialty ?? "not yet known"}
-</CURRENT_BOOKING_STATE>
-
-<YOUR_TASK>
-${taskInstruction}
-</YOUR_TASK>`
-                },
-                ...conversationHistory,
-                { role: "user", content: message }
-            ]
+        const intro = `إليك المواعيد المتاحة لـ ${provider_name} يوم ${preferred_date}:`;
+        saveMessage(sessionId, "assistant", intro, "slots", {
+            slots: result.slots,
+            dateLabel: new Date(preferred_date!).toDateString(),
+            apptTypeName: "Consultation",
         });
 
-        const content = runner.choices[0].message.content || "How can I help you today?";
-        saveMessage(session_id, "assistant", content, "text");
+        const stream = (async function* () {
+            yield { type: 'TEXT_MESSAGE_CONTENT', delta: intro };
+            yield {
+                type: 'CUSTOM_CHUNK',
+                customType: 'slots',
+                slots: result.slots.map((s: any) => ({
+                    id: s.id,
+                    date: preferred_date,
+                    displayTime: s.display_time || s.time,
+                    providerName: provider_name
+                })),
+                dateLabel: new Date(preferred_date!).toDateString(),
+                apptTypeName: "Consultation"
+            };
+        })();
+        return toServerSentEventsResponse(stream as any);
 
-        return { role: "clinic", content, type: "text" };
+    } else {
+        // ────────────── SLOW PATH (LLM الدردشة) ──────────────
+        console.log("🧠 LLM is generating response for:", userMessage);
 
-    } catch (error) {
-        console.error("Groq Error:", error);
-        return { role: "clinic", content: "System error. Please try again.", type: "text" };
+        const llmMessages = [
+            { role: "system" as const, content: ctx.systemPrompt },
+            ...ctx.recentMessages.map((m) => ({
+                role: (m.role === "assistant" ? "assistant" : "user") as "assistant" | "user",
+                content: m.content,
+            })),
+            { role: "user" as const, content: userMessage },
+        ];
+
+        const stream = chat({
+            adapter,
+            messages: llmMessages as any,
+        });
+
+        // 🚨 السر هنا: بنعمل Generator يجمع الكلام وهو ماشي
+        const interceptedStream = (async function* () {
+            let fullAssistantResponse = "";
+
+            for await (const chunk of stream) {
+                // لو الـ chunk فيه نص، بنجمعه في المتغير بتاعنا
+                if (chunk.type === "TEXT_MESSAGE_CONTENT") {
+                    fullAssistantResponse += chunk.delta;
+                }
+                // بنمرر الـ chunk للفرونت إند عشان اليوزر يشوفه "لايف"
+                yield chunk;
+            }
+
+            if (fullAssistantResponse.trim()) {
+                // 👈 تأكد إن اسم الدالة saveMessage والبرامترات صحيحة
+                saveMessage(sessionId, "assistant", fullAssistantResponse.trim());
+                console.log("✅ الـ AI اتسيف بنجاح");
+            }
+        })();
+
+        return toServerSentEventsResponse(interceptedStream as any);
     }
 };

@@ -3,87 +3,100 @@ import { Database } from "bun:sqlite";
 // Initialize the SQLite database file
 const db = new Database("clinic.sqlite", { create: true });
 
+// Enable WAL mode for better performance and concurrent reads/writes
+db.run("PRAGMA journal_mode = WAL;");
+
+console.log("Setting up the AI Clinic Database Schema...");
+
 /**
- * DATABASE SCHEMA SETUP
- * ---------------------
- * Setting up tables for Providers, Rooms, Appointment Types, and Bookings.
+ * 1. SESSIONS TABLE
+ * Tracks unique conversation sessions. Persists across page refreshes.
  */
-
-// 1. Create Providers table (Doctors)
 db.run(`
-  CREATE TABLE IF NOT EXISTS providers (
-    id INTEGER PRIMARY KEY,
-    name TEXT NOT NULL,
-    specialty TEXT,
-    working_hours TEXT -- JSON format: {"Mon": "09:00-17:00", "Fri": "OFF"}
+  CREATE TABLE IF NOT EXISTS sessions (
+    id TEXT PRIMARY KEY,
+    created_at DATETIME,
+    updated_at DATETIME
   );
 `);
 
-// 2. Create Rooms table (Physical Exam Rooms)
+/**
+ * 2. MESSAGES TABLE
+ * Full audit trail of the conversation for the slow path and UI recovery.
+ */
 db.run(`
-  CREATE TABLE IF NOT EXISTS rooms (
-    id INTEGER PRIMARY KEY,
-    room_name TEXT NOT NULL,
-    status TEXT DEFAULT 'Available', -- Available / Maintenance
-    maintenance_until TEXT -- ISO date or null
+  CREATE TABLE IF NOT EXISTS messages (
+    id TEXT PRIMARY KEY,
+    session_id TEXT NOT NULL,
+    role TEXT NOT NULL,
+    content TEXT NOT NULL,
+    type TEXT NOT NULL,
+    meta JSON,
+    created_at DATETIME,
+    FOREIGN KEY (session_id) REFERENCES sessions(id)
   );
 `);
 
-// 3. Create Appointment Types table (Durations)
+/**
+ * 3. EXTRACTED STATE TABLE (The "Memory" Layer)
+ * Stores pre-resolved facts (date, specialty) so the LLM never guesses.
+ */
 db.run(`
-  CREATE TABLE IF NOT EXISTS appointment_types (
-    id INTEGER PRIMARY KEY,
-    type_name TEXT NOT NULL,
-    duration_minutes INTEGER NOT NULL
+  CREATE TABLE IF NOT EXISTS extracted_state (
+    session_id TEXT PRIMARY KEY,
+    patient_name TEXT,
+    symptoms TEXT,
+    doctor_type TEXT,
+    provider_name TEXT,
+    preferred_date TEXT,
+    preferred_time TEXT,
+    updated_at DATETIME,
+    FOREIGN KEY (session_id) REFERENCES sessions(id)
   );
 `);
 
-// 4. Create Appointments table (Actual Bookings)
+/**
+ * 4. APPOINTMENTS TABLE
+ * Permanent booking audit trail.
+ */
 db.run(`
   CREATE TABLE IF NOT EXISTS appointments (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    patient_name TEXT NOT NULL,
-    provider_id INTEGER,
-    room_id INTEGER,
-    start_time TEXT, -- ISO 8601 string
-    duration_minutes INTEGER,
-    FOREIGN KEY(provider_id) REFERENCES providers(id),
-    FOREIGN KEY(room_id) REFERENCES rooms(id)
+    id TEXT PRIMARY KEY,
+    session_id TEXT NOT NULL,
+    slot_id TEXT NOT NULL,
+    provider_name TEXT,
+    date TEXT,
+    display_time TEXT,
+    status TEXT DEFAULT 'confirmed',
+    created_at DATETIME,
+    FOREIGN KEY (session_id) REFERENCES sessions(id)
   );
 `);
 
 /**
- * SYNTHETIC DATA GENERATION
- * -------------------------
- * Inserting initial data to meet clinical constraints.
+ * 5. SLOTS TABLE
+ * Available appointment times (Fast Path). Rows generated dynamically on first access.
  */
+db.run(`
+  CREATE TABLE IF NOT EXISTS slots (
+    id TEXT PRIMARY KEY,
+    date TEXT,
+    display_time TEXT,
+    provider_name TEXT
+  );
+`);
 
-console.log("Seeding clinic data...");
+/**
+ * 6. GENERATED DATES TABLE
+ * Tracks which dates have been generated to prevent double-booking bugs.
+ */
+db.run(`
+  CREATE TABLE IF NOT EXISTS generated_dates (
+    date TEXT PRIMARY KEY
+  );
+`);
 
-// Insert Providers (Dr. Martinez does not work on Fridays)
-db.run("INSERT OR REPLACE INTO providers VALUES (?, ?, ?, ?)", [
-    1,
-    "Dr. Martinez",
-    "General Physician",
-    JSON.stringify({
-        Mon: "09:00-17:00",
-        Tue: "09:00-17:00",
-        Wed: "09:00-17:00",
-        Thu: "09:00-17:00",
-        Fri: "OFF"
-    })
-]);
+console.log("✅ Database schema initialized matching the AI Architecture.");
 
-// Insert Rooms (Room 2 is under maintenance until June 2026)
-db.run("INSERT OR REPLACE INTO rooms VALUES (?, ?, ?, ?)", [
-    1, "Room 1", "Available", null
-]);
-db.run("INSERT OR REPLACE INTO rooms VALUES (?, ?, ?, ?)", [
-    2, "Room 2", "Maintenance", "2026-06-01"
-]);
-
-// Insert Appointment Types
-db.run("INSERT OR REPLACE INTO appointment_types VALUES (1, 'Full Checkup', 30)");
-db.run("INSERT OR REPLACE INTO appointment_types VALUES (2, 'Quick Consultation', 15)");
-
-console.log("✅ Database initialized successfully.");
+// Optional: Insert some dummy data for initial testing if needed
+// You don't need to pre-fill slots here, as the backend logic should generate them dynamically!

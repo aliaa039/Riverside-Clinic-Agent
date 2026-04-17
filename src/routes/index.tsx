@@ -1,117 +1,120 @@
-import { useState, useRef, useEffect } from 'react'
-import '../styles/chat.css'
-import { SlotCalendar } from '../components/SlotCalendar'
-import type { Slot } from '../components/SlotCalendar'
+import { useChat, fetchServerSentEvents } from "@tanstack/ai-react";
+import { useState, useRef, useEffect, useCallback } from "react";
+import "../styles/chat.css";
+import { SlotCalendar } from "../components/SlotCalendar";
+import type { Slot } from "../components/SlotCalendar";
 
-type MessageRole = 'clinic' | 'user' | 'assistant'
+const getOrCreateSessionId = (): string => {
+    const existing = localStorage.getItem("clinic_session_id");
+    if (existing) return existing;
+    const fresh = crypto.randomUUID();
+    localStorage.setItem("clinic_session_id", fresh);
+    return fresh;
+};
 
-interface Message {
-    role: MessageRole
-    content: string
-    isWelcome?: boolean
-    type?: 'text' | 'slots'
-    slots?: Slot[]
-    dateLabel?: string
-    apptTypeName?: string
+const SESSION_ID = getOrCreateSessionId();
+
+interface SlotPayload {
+    slots?: Slot[];
+    dateLabel?: string;
+    apptTypeName?: string;
+    confirmation?: { date: string; time: string; provider: string; };
 }
 
+type SlotMap = Record<string, SlotPayload>;
+
 export default function ChatPage() {
-    const [messages, setMessages] = useState<Message[]>([
-        {
-            role: 'clinic',
-            content: "Hello! I'm the Riverside Family Clinic booking assistant. 👋",
-            isWelcome: true,
-            type: 'text'
-        }
-    ])
-    const [input, setInput] = useState('')
-    const [isThinking, setIsThinking] = useState(false)
+    const [slotMap, setSlotMap] = useState<SlotMap>({});
+    const [hydrated, setHydrated] = useState(false);
+    const [hydratedMsgs, setHydratedMsgs] = useState<any[]>([]);
+    const messagesEndRef = useRef<HTMLDivElement>(null);
 
-    // ✅ Store the session_id returned by the backend — send it with every request
-    const [sessionId, setSessionId] = useState<string | null>(null)
+    const { messages, sendMessage: originalSendMessage, isLoading } = useChat({
+        connection: fetchServerSentEvents("http://localhost:3001/api/chat", () => ({
+            headers: { "Content-Type": "application/json", "x-session-id": SESSION_ID }
+        })),
+        onChunk(chunk) {
+            const data = chunk as any;
+            const timestamp = Date.now();
 
-    const messagesEndRef = useRef<HTMLDivElement>(null)
-
-    const scrollToBottom = () => {
-        messagesEndRef.current?.scrollIntoView({ behavior: "smooth" })
-    }
-
-    useEffect(scrollToBottom, [messages, isThinking])
-
-    const sendMessage = async () => {
-        if (!input.trim()) return
-
-        const userMsg: Message = { role: 'user', content: input }
-        setMessages(prev => [...prev, userMsg])
-        const currentInput = input
-        setInput('')
-        setIsThinking(true)
-
-        try {
-            // ✅ Send only message + session_id — backend owns the history
-            const response = await fetch('http://localhost:3001/api/chat', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                    message: currentInput,
-                    session_id: sessionId      // null on first message → backend creates one
-                })
-            })
-
-            if (!response.ok) throw new Error("Network response was not ok")
-
-            const aiResponse = await response.json()
-
-            // Save the session_id from the first (or any) response
-            if (aiResponse.session_id) {
-                setSessionId(aiResponse.session_id)
+            console.log("🔥 New Chunk arrived:", chunk);
+            
+            if (data.type === "CUSTOM_CHUNK" && data.customType === "slots") {
+                setSlotMap(prev => ({
+                    ...prev,
+                    [timestamp]: { slots: data.slots, dateLabel: data.dateLabel, apptTypeName: data.apptTypeName },
+                }));
             }
 
-            // Remove session_id from the message object before storing in UI state
-            const { session_id: _sid, ...messageToStore } = aiResponse
-            void _sid
-            setMessages(prev => [...prev, messageToStore])
+            if (data.type === "CUSTOM_CHUNK" && data.customType === "booking_confirmation") {
+                setSlotMap(prev => ({
+                    ...prev,
+                    [timestamp]: { confirmation: data.details },
+                }));
+            }
+        },
+    });
 
-        } catch (error) {
-            console.error("AI Assistant Error:", error)
-            setMessages(prev => [...prev, {
-                role: 'clinic',
-                content: "I'm sorry, I'm having trouble connecting to the system."
-            }])
-        } finally {
-            setIsThinking(false)
-        }
-    }
+    const sendMessage = (text: string) => {
+        if (!text.trim()) return;
+        setSlotMap({}); 
+        originalSendMessage(text);
+    };
 
-    const handleBooking = async (slot: Slot) => {
-        setMessages(prev => [...prev, {
-            role: 'clinic',
-            content: `⏳ Booking your appointment with **${slot.providerName}** at **${slot.displayTime}**...`
-        }])
+    useEffect(() => {
+        messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
+    }, [messages, isLoading]);
 
+    useEffect(() => {
+        const hydrate = async () => {
+            try {
+                const res = await fetch(`http://localhost:3001/api/history?session_id=${SESSION_ID}`);
+                if (res.ok) {
+                    const { messages: stored } = await res.json();
+                    if (stored.length > 0) setHydratedMsgs(stored);
+                }
+            } catch { } finally { setHydrated(true); }
+        };
+        hydrate();
+    }, []);
+
+    const handleBooking = useCallback(async (slot: any) => {
+        setSlotMap({});
         try {
-            const response = await fetch('http://localhost:3001/api/book', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ id: slot.id })
-            })
+            const res = await fetch("http://localhost:3001/api/book", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                    session_id: SESSION_ID,
+                    slot_id: slot.id || -1,
+                    provider_name: slot.providerName || slot.provider,
+                    date: slot.date,
+                    display_time: slot.displayTime || slot.time,
+                }),
+            });
 
-            if (!response.ok) throw new Error("Booking failed")
+            if (res.ok) {
+                setHydratedMsgs(prev => [...prev, {
+                    role: "assistant",
+                    content: `✅ Confirmed! Appointment with ${slot.providerName || slot.provider} on ${slot.date} at ${slot.displayTime || slot.time}.`
+                }]);
+            }
+        } catch (err) { console.error(err); }
+    }, []);
 
-            setMessages(prev => [...prev, {
-                role: 'clinic',
-                content: `✅ Success! Your appointment with **${slot.providerName}** on **${slot.displayTime}** has been officially confirmed and reserved in our system.`
-            }])
-        } catch (error) {
-            console.error("Booking Error:", error)
-            setMessages(prev => [...prev, {
-                role: 'clinic',
-                content: `❌ I am sorry, but someone just booked this slot or a system error occurred. Please try another time.`
-            }])
-        }
+    if (!hydrated) return <div className="app">Loading...</div>;
+
+    function extractText(parts: any[]): string {
+        if (!parts) return "";
+        return parts.map(part => part.text || part.content || part.delta || part.value || "").join("");
     }
 
-    const fillPrompt = (text: string) => setInput(text)
+    const liveMessages = messages.map(m => ({
+        role: m.role as "user" | "assistant",
+        content: extractText(m.parts),
+    })).filter(m => m.content.trim() !== "");
+
+    const allMessages = [...hydratedMsgs, ...liveMessages];
 
     return (
         <div className="app">
@@ -119,119 +122,120 @@ export default function ChatPage() {
                 <div className="header-logo">🏥</div>
                 <div>
                     <div className="header-title">Riverside Family Clinic</div>
-                    <div className="header-sub">Dr. Aliya Rahman & Associates</div>
+                    <div className="header-sub">Premium AI Booking System</div>
                 </div>
-                <div className="header-badge" style={{ marginLeft: 'auto' }}>✦ AI Booking</div>
+                <div className="header-badge" style={{ marginLeft: "auto" }}>✦ LUXURY AI</div>
             </header>
 
             <aside className="sidebar">
                 <div className="sidebar-section-title">Our Providers</div>
+                
+                {/* Dr. Alyaa Emad */}
                 <div className="provider-card">
-                    <div className="provider-dot" style={{ background: '#4f86c6' }}></div>
+                    <div className="provider-dot" style={{ background: "#4f86c6" }} />
                     <div>
                         <div className="provider-name">Dr. Alyaa Emad</div>
-                        <div className="provider-role">Family Medicine · Mon–Fri</div>
-                    </div>
-                </div>
-                <div className="provider-card">
-                    <div className="provider-dot" style={{ background: '#e07b54' }}></div>
-                    <div>
-                        <div className="provider-name">Dr. Carlos Martinez</div>
-                        <div className="provider-role">Internal Medicine · Mon–Thu</div>
-                    </div>
-                </div>
-                <div className="provider-card">
-                    <div className="provider-dot" style={{ background: '#5bab7a' }}></div>
-                    <div>
-                        <div className="provider-name">Dr. Sofia Chen</div>
-                        <div className="provider-role">Pediatrics · Mon–Fri</div>
+                        <div className="provider-role">Family Medicine</div>
                     </div>
                 </div>
 
-                <div className="sidebar-section-title" style={{ marginTop: '12px' }}>Appointment Types</div>
-                <div className="appt-group">
-                    <div className="appt-pill" onClick={() => fillPrompt('I need an annual checkup')}>⏱ 60min Annual Checkup</div>
-                    <div className="appt-pill" onClick={() => fillPrompt('I need a follow-up visit')}>⏱ 30min Follow-up</div>
-                    <div className="appt-pill" onClick={() => fillPrompt('I need a sick visit')}>⏱ 20min Sick Visit</div>
+                {/* Dr. Carlos Martinez */}
+                <div className="provider-card">
+                    <div className="provider-dot" style={{ background: "#e07b54" }} />
+                    <div>
+                        <div className="provider-name">Dr. Carlos Martinez</div>
+                        <div className="provider-role">Internal Medicine</div>
+                    </div>
+                </div>
+
+                {/* Dr. Sofia Chen - المضافة حديثاً */}
+                <div className="provider-card">
+                    <div className="provider-dot" style={{ background: "#9b59b6" }} />
+                    <div>
+                        <div className="provider-name">Dr. Sofia Chen</div>
+                        <div className="provider-role">Pediatrics</div>
+                    </div>
                 </div>
 
                 <div className="notice-box">
-                    <strong>📋 Clinic Notes</strong>
-                    <div style={{ marginTop: '8px' }}>
-                        Dr. Martinez is unavailable Fridays.<br />
-                        Exam Room 2 under maintenance until June.<br />
-                        Hours: Mon–Fri, 8:00 AM – 5:00 PM.
-                    </div>
+                    <strong>📋 Note</strong>
+                    <div style={{ marginTop: "8px" }}>Direct booking is now active. Mention doctor, day, and time to skip the line.</div>
                 </div>
             </aside>
 
             <main className="chat-area">
                 <div className="messages">
-                    {messages.map((msg, i) => (
-                        <div key={i} className={`message ${msg.role === 'user' ? 'user' : ''}`}>
-                            <div className={`avatar ${msg.role === 'user' ? 'user-av' : 'clinic'}`}>
-                                {msg.role === 'user' ? '👤' : '🏥'}
-                            </div>
-                            <div className="bubble">
-                                {msg.isWelcome ? (
-                                    <>
-                                        <p>{msg.content}</p>
-                                        <p style={{ marginTop: '12px' }}>
-                                            Just tell me what you need — for example:<br />
-                                            <i>"I need an annual checkup tomorrow afternoon"</i><br />
-                                            <i>"Can I get a sick visit with Dr. Martinez?"</i>
-                                        </p>
-                                    </>
-                                ) : (
-                                    <p style={{ whiteSpace: 'pre-wrap' }}>{msg.content}</p>
-                                )}
+                    {allMessages.map((msg, i) => {
+                        const isAssistant = msg.role === "assistant";
+                        const isLastMessage = i === allMessages.length - 1;
+                        const lastKey = Object.keys(slotMap).sort().pop();
+                        const currentData = (isLastMessage && lastKey) ? slotMap[lastKey] : null;
 
-                                {msg.type === 'slots' && msg.slots && (
-                                    <SlotCalendar
-                                        slots={msg.slots}
-                                        date={msg.dateLabel || "Next Available"}
-                                        apptTypeName={msg.apptTypeName || "Consultation"}
-                                        onSelect={handleBooking}
-                                    />
-                                )}
-                            </div>
-                        </div>
-                    ))}
+                        return (
+                            <div key={i} className={`message ${msg.role === "user" ? "user" : ""}`}>
+                                <div className="bubble">
+                                    <p style={{ whiteSpace: "pre-wrap" }}>{msg.content}</p>
 
-                    {isThinking && (
-                        <div className="message">
-                            <div className="avatar clinic">🏥</div>
-                            <div className="bubble">
-                                <div className="thinking-dots"><span></span><span></span><span></span></div>
+                                    {isAssistant && isLastMessage && currentData?.slots && (
+                                        <div style={{ marginTop: "12px" }}>
+                                            <SlotCalendar
+                                                slots={currentData.slots}
+                                                date={currentData.dateLabel!}
+                                                providerName={currentData.slots[0]?.providerName}
+                                                onSelect={handleBooking}
+                                            />
+                                        </div>
+                                    )}
+
+                                    {isAssistant && isLastMessage && currentData?.confirmation && (
+                                        <div className="confirmation-card" style={{
+                                            marginTop: "12px", padding: "12px",
+                                            border: "1px solid #4f86c6", borderRadius: "8px"
+                                        }}>
+                                            <p>Confirm booking for <strong>{currentData.confirmation.time}</strong>?</p>
+                                            <button
+                                                className="send-btn"
+                                                style={{ width: '100%', marginTop: '8px' }}
+                                                onClick={() => handleBooking(currentData.confirmation)}
+                                            >
+                                                Confirm Now
+                                            </button>
+                                        </div>
+                                    )}
+                                </div>
                             </div>
-                        </div>
-                    )}
+                        );
+                    })}
+                    {isLoading && <div className="message"><div className="bubble"><div className="thinking-dots"><span /><span /><span /></div></div></div>}
                     <div ref={messagesEndRef} />
                 </div>
 
-                <div className="quick-prompts">
-                    <button className="qp-btn" onClick={() => fillPrompt("Checkup tomorrow AM")}>Checkup tomorrow AM</button>
-                    <button className="qp-btn" onClick={() => fillPrompt("Sick visit today")}>Sick visit today</button>
-                    <button className="qp-btn" onClick={() => fillPrompt("Follow-up next week")}>Follow-up next week</button>
-                </div>
-
-                <div className="input-bar">
-                    <textarea
-                        className="chat-input"
-                        rows={1}
-                        value={input}
-                        onChange={(e) => setInput(e.target.value)}
-                        onKeyDown={(e) => {
-                            if (e.key === 'Enter' && !e.shiftKey) {
-                                e.preventDefault()
-                                sendMessage()
-                            }
-                        }}
-                        placeholder="Describe when and what appointment you need..."
-                    />
-                    <button className="send-btn" onClick={sendMessage} disabled={isThinking}>➤</button>
+                <div className="input-bar-container" style={{ padding: "20px" }}>
+                    <ChatInput onSend={sendMessage} isLoading={isLoading} />
                 </div>
             </main>
         </div>
-    )
+    );
+}
+
+function ChatInput({ onSend, isLoading }: { onSend: (msg: string) => void; isLoading: boolean; }) {
+    const [value, setValue] = useState("");
+    const submit = () => {
+        if (!value.trim() || isLoading) return;
+        onSend(value.trim());
+        setValue("");
+    };
+    return (
+        <div className="input-bar">
+            <textarea
+                className="chat-input"
+                rows={1}
+                value={value}
+                onChange={e => setValue(e.target.value)}
+                onKeyDown={e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); submit(); } }}
+                placeholder="Ex: I want to book with Dr. Sofia tomorrow at 10 AM"
+            />
+            <button className="send-btn" onClick={submit} disabled={isLoading}>➤</button>
+        </div>
+    );
 }

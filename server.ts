@@ -1,77 +1,48 @@
-import { serve } from "bun";
-import { sendMessageToAI } from "./src/lib/ai/agent";
-import { Database } from "bun:sqlite";
+import { handleChat } from "./src/routes/api/chat";
+import { handleHistory } from "./src/routes/api/history";
+import { handleBook } from "./src/routes/api/book";
+import { handleCancel } from "./src/routes/api/cancel";
 
-const db = new Database("clinic.sqlite");
+// Trigger DB initialization on startup
+import "./src/db/index";
 
-serve({
+const ROUTES: Record<string, (req: Request) => Promise<Response>> = {
+    "/api/chat": handleChat,
+    "/api/history": handleHistory,
+    "/api/book": handleBook,
+    "/api/cancel": handleCancel,
+};
+
+// 1. عزلنا الـ Headers في Object عشان نستخدمها في كل حتة
+const corsHeaders = {
+    "Access-Control-Allow-Origin": "*",
+    "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+    "Access-Control-Allow-Headers": "Content-Type, x-session-id",
+};
+
+Bun.serve({
     port: 3001,
-    async fetch(req) {
-        const url = new URL(req.url);
+    async fetch(req: Request) {
+        const path = new URL(req.url).pathname;
 
+        // 2. الهاندلينج بتاع الـ OPTIONS زي ما هو بس أضفنا المتغير
         if (req.method === "OPTIONS") {
-            return new Response(null, {
-                headers: {
-                    "Access-Control-Allow-Origin": "*",
-                    "Access-Control-Allow-Methods": "POST, OPTIONS",
-                    "Access-Control-Allow-Headers": "Content-Type",
-                },
+            return new Response(null, { headers: corsHeaders });
+        }
+
+        const handler = ROUTES[path];
+        if (handler) {
+            const response = await handler(req);
+            
+            // 3. التعديل الأهم: إضافة الـ CORS لأي رد راجع من الـ Routes بتاعتك
+            Object.entries(corsHeaders).forEach(([key, value]) => {
+                response.headers.set(key, value);
             });
+            return response;
         }
 
-        // 1. Chat route
-        if (url.pathname === "/api/chat" && req.method === "POST") {
-            try {
-                const body = await req.json();
-
-                // If the client has no session yet, create one
-                const session_id: string = body.session_id || crypto.randomUUID();
-
-                // ✅ Pass only message + session_id — no history from client
-                const result = await sendMessageToAI(body.message, session_id);
-
-                return new Response(
-                    JSON.stringify({ ...result, session_id }),
-                    {
-                        headers: {
-                            "Content-Type": "application/json",
-                            "Access-Control-Allow-Origin": "*"
-                        }
-                    }
-                );
-            } catch (error) {
-                console.error("Backend error:", error);
-                return new Response(
-                    JSON.stringify({ role: "clinic", content: "System error. Please try again.", type: "text" }),
-                    { status: 500, headers: { "Content-Type": "application/json", "Access-Control-Allow-Origin": "*" } }
-                );
-            }
-        }
-
-        // 2. Booking route
-        if (url.pathname === "/api/book" && req.method === "POST") {
-            try {
-                const body = await req.json();
-
-                (db.query("DELETE FROM slots WHERE id = $id") as unknown as {
-                    run: (b: Record<string, number>) => void
-                }).run({ $id: body.id });
-
-                return new Response(
-                    JSON.stringify({ success: true }),
-                    { headers: { "Content-Type": "application/json", "Access-Control-Allow-Origin": "*" } }
-                );
-            } catch (error) {
-                console.error("Booking Error:", error);
-                return new Response(
-                    JSON.stringify({ error: "Failed to book slot" }),
-                    { status: 500, headers: { "Content-Type": "application/json", "Access-Control-Allow-Origin": "*" } }
-                );
-            }
-        }
-
-        return new Response("Not Found", { status: 404 });
+        return new Response("Not Found", { status: 404, headers: corsHeaders });
     },
 });
 
-console.log("✅ Backend API running successfully on http://localhost:3001");
+console.log("✅ Clinic API running on http://localhost:3001");
